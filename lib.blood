@@ -1,0 +1,155 @@
+namespace pulse
+
+// Swift folds case and accents once, then sends arrays of Unicode scalars.
+// Unlike byte matching, this cannot assemble a letter from two other letters.
+priv fn separator(c: u32) -> bool {
+    c == 32 || c == 45 || c == 95 || c == 46 || c == 47 ||
+    c == 40 || c == 41 || c == 91 || c == 93 || c == 58
+}
+
+// One insertion, deletion, substitution or adjacent swap. The std.text
+// distance function measures UTF-8 bytes, so compare scalar slices here.
+priv fn near(a: [u32], b: [u32]) -> bool {
+    let n = a.len()
+    let m = b.len()
+    if n < 4 || n > m + 1 || m > n + 1 { return false }
+    let i: u64 = 0
+    while i < n && i < m && a[i] == b[i] { i += 1 }
+    if i == n || i == m { return true }
+    if m > n { return a[i..].eq(b[i + 1..]) }
+    if n > m { return a[i + 1..].eq(b[i..]) }
+    if a[i + 1..].eq(b[i + 1..]) { return true }
+    i + 1 < n && a[i] == b[i + 1] && a[i + 1] == b[i] && a[i + 2..].eq(b[i + 2..])
+}
+
+// Treat separators as interchangeable for queries like "final report".
+priv fn compact(q: [u32], s: [u32]) -> bool {
+    for i in 0..q.len() {
+        if q[i] != s[i] && !(q[i] == 32 && separator(s[i])) { return false }
+    }
+    true
+}
+
+priv fn score(q: [u32], s: [u32], file: bool) -> u64 {
+    let n = s.len()
+    let k = q.len()
+    if k == 0 || k > n + 1 { return 0 }
+    if q.eq(s) { return 10000 }
+    let end = n
+    if file {
+        while end > 0 && s[end - 1] != 46 { end -= 1 }
+        end = if end > 1 { end - 1 } else { n }
+        if q.eq(s[..end]) { return 9400 }
+    }
+
+    let best: u64 = 0
+    let word: u64 = 0
+    let matched: u64 = 0
+    let gaps: u64 = 0
+    let adjacent: u64 = 0
+    let boundaries: u64 = 0
+    let prev: u64 = 0
+    let first: u64 = 0
+    for i in 0..n {
+        let edge = i == 0 || separator(s[i - 1])
+        // Check all possible starts: the first matching letter may be
+        // inside a different word ("Claude Code", "Google Chrome").
+        if s[i] == q[0] && k <= n - i && compact(q, s[i..i + k]) {
+            let whole = i + k == n || separator(s[i + k])
+            let tier: u64 = if edge && whole {
+                if i + k == end { 8800 } else { 8400 }
+            } else if i == 0 { 7800 } else if edge { 7000 } else { 6100 }
+            best = std.num.max(best, tier)
+        }
+        if separator(s[i]) {
+            if i > word && best < 4500 && near(q, s[word..i]) { best = 4500 }
+            word = i + 1
+        }
+        if matched < k && s[i] == q[matched] {
+            if matched == 0 { first = i }
+            if edge { boundaries += 1 }
+            if matched > 0 {
+                gaps += i - prev - 1
+                if prev + 1 == i { adjacent += 1 }
+            }
+            matched += 1
+            prev = i
+        }
+    }
+    if best < 6100 && (near(q, s) || (end != n && near(q, s[..end]))) { best = 5200 }
+    if best < 4500 && word < n && near(q, s[word..]) { best = 4500 }
+    if matched == k {
+        let bonus = 600 * boundaries / k + 500 * adjacent / k
+        // Compact abbreviations like sfri -> Safari outrank accidental
+        // corrections like sfri -> Siri. Long sparse matches stay below typos.
+        let scattered: u64 = if boundaries == k { 5600 }
+            else if k >= 3 && first == 0 && gaps <= 2 { 5800 - gaps * 50 }
+            else { 2600 + bonus + 600 / (1 + gaps) }
+        best = std.num.max(best, scattered)
+    }
+    if best == 0 { return 0 }
+    best + 300 / (1 + n - std.num.min(k, n))
+}
+
+// Each row uses offsets[i]..offsets[i+1] in the packed names array.
+// kind: 1 app, 2 file, 3 folder. 0 in the filter means all kinds.
+// Retain only the best K rows, with stable ties in input order.
+@export("pulse_rank")
+pub fn rank(q: [u32], names: [u32], offsets: [u64], kinds: [u8], boosts: [u64],
+            filter: u8, mut ids: [u64], mut scores: [u64]) -> u64 {
+    let limit = ids.len()
+    if q.len() == 0 || limit == 0 || scores.len() != limit ||
+       offsets.len() != kinds.len() + 1 || boosts.len() != kinds.len() { return 0 }
+    let count: u64 = 0
+    for i in 0..kinds.len() {
+        if filter != 0 && filter != kinds[i] { continue }
+        let lo = offsets[i]
+        let hi = offsets[i + 1]
+        if hi < lo || hi > names.len() { return 0 }
+        let value = score(q, names[lo..hi], kinds[i] == 2)
+        if value == 0 { continue }
+        value += std.num.min(boosts[i], 250)
+        if kinds[i] == 1 { value += 100 }
+        if count == limit && value <= scores[limit - 1] { continue }
+        if count < limit { count += 1 }
+        let j = count - 1
+        while j > 0 && scores[j - 1] < value {
+            scores[j] = scores[j - 1]
+            ids[j] = ids[j - 1]
+            j -= 1
+        }
+        scores[j] = value
+        ids[j] = i
+    }
+    count
+}
+
+test "typos on scalar boundaries" {
+    assert near([97,98,99,100], [97,99,98,100])
+    assert near([97,98,99,100], [97,98,100])
+    assert near([97,98,99,100], [97,98,99,100,101])
+    assert near([97,98,99,100], [97,98,233,100])
+    assert !near([97,98,99,100], [97,98,233,105])
+    assert !near([97,98], [97,99])
+}
+
+test "words beat gaps and exact beats prefix" {
+    let q: [u32; 3] = [97,98,99]
+    assert score(q, q, false) > score(q, [97,98,99,100], false)
+    assert score(q, [120,32,97,98,99], false) > score(q, [97,32,98,32,99], false)
+    assert score(q, [97,98,99,46,116,120,116], true) > score(q, [97,98,99,100], false)
+    assert score(q, [99,98,97], false) == 0
+    assert score([233], [224,297], false) == 0
+}
+
+test "top two displace a weaker match and respect kind" {
+    let ids: [u64; 2] = [0,0]
+    let scores: [u64; 2] = [0,0]
+    let names: [u32; 4] = [97,98,97,97]
+    let offsets: [u64; 4] = [0,2,3,4]
+    let kinds: [u8; 3] = [1,2,2]
+    assert rank([97], names, offsets, kinds, [0,0,200], 0, mut ids, mut scores) == 2
+    assert ids[0] == 2 && ids[1] == 1
+    assert rank([97], names, offsets, kinds, [0,0,200], 1, mut ids, mut scores) == 1
+    assert ids[0] == 0
+}

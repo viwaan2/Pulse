@@ -1,0 +1,46 @@
+# Local tests and test runners
+*Tests.swift
+*Test.swift
+/test.sh
+/Tests/
+/tests/
+
+# Editor and local workspace settings
+.vscode/
+.idea/
+xcuserdata/
+.DS_Store
+/AGENTS.md
+
+# Build products and release archives
+.blood/
+.build/
+DerivedData/
+*.app/
+*.dSYM/
+*.a
+*.dylib
+*.dmg
+/dist/
+/Pulse*.zip
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/build/
+
+# Local indexes, logs and signing credentials
+*.sqlite
+*.sqlite-*
+*.log
+.env
+.env.*
+!.env.example
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.provisionprofile
